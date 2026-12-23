@@ -4,13 +4,11 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "build": "tsc",
-    "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit",
-    "bootstrap:superadmin": "tsx src/scripts/bootstrapSuperAdmin.ts",
-    "seed": "tsx src/scripts/seedFakeUsers.ts",
-    "seed:modules": "tsx src/scripts/modules.Seed.ts"
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "bootstrap:superadmin": "node src/scripts/bootstrap-super-admin.script.js",
+    "seed": "node src/scripts/seed-fake-users.script.js",
+    "seed:modules": "node src/scripts/modules-seed.script.js"
   },
   "repository": {
     "type": "git",
@@ -19,16 +17,12 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs",
+  "type": "module",
   "bugs": {
     "url": "https://github.com/Github-codes24/DBMS_SuperAdmin_BE/issues"
   },
   "homepage": "https://github.com/Github-codes24/DBMS_SuperAdmin_BE#readme",
   "dependencies": {
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
-    "@types/jsonwebtoken": "^9.0.10",
-    "@types/node": "^26.6.5",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
@@ -37,11 +31,7 @@
     "json2csv": "^6.0.0-alpha.2",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.11.3",
-    "tsx": "^4.23.15",
-    "typescript": "~5.9.3",
+    "socket.io": "^4.8.4",
     "zod": "^4.6.7"
-  },
-  "devDependencies": {
-    "@types/json2csv": "^5.0.7"
   }
 }

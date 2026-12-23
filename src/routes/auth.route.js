@@ -1,0 +1,14 @@
+import { Router } from "express";
+import { login, refreshToken, logout, getAdminProfile, getMyPermissions, changePasswordController } from "../controllers/auth.controller.js";
+import { validate } from "../middleware/validate.middleware.js";
+import { changePasswordSchema, loginSchema } from "../validators/auth.validator.js";
+// import { getAdminProfile } from "../controllers/auth.controller.js";
+import { authenticate } from "../middleware/authenticate.middleware.js";
+const router = Router();
+router.post("/login", validate(loginSchema), login);
+router.post("/refresh", refreshToken);
+router.get("/getAdmin", authenticate, getAdminProfile);
+router.get("/me/permissions", authenticate, getMyPermissions);
+router.post("/logout", authenticate, logout);
+router.patch("/change-password", authenticate, validate(changePasswordSchema), changePasswordController);
+export default router;
