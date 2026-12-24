@@ -2,6 +2,7 @@ import { Types } from "mongoose";
 import { Project } from "../models/project.model.js";
 import { Role } from "../models/role.model.js";
 import { User } from "../models/user.model.js";
+import { Vendor } from "../models/vendor.model.js";
 import { Counter } from "../models/counter.model.js";
 import { httpError } from "../utils/http-error.util.js";
 import { audit } from "./audit.service.js";
@@ -18,11 +19,20 @@ async function getNextProjectId() {
     const c = await Counter.findOneAndUpdate({ _id: "project" }, { $inc: { seq: 1 } }, { new: true });
     return `PID-${String(c.seq).padStart(3, "0")}`;
 }
+function toProperName(val) {
+    return String(val || "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+        .join(" ");
+}
+
 export async function createProject(input) {
     const projectId = await getNextProjectId();
     const project = await Project.create({
         projectId,
-        name: input.name.trim(),
+        name: toProperName(input.name),
         description: input.description?.trim() ?? "",
         type: "tenant",
         createdBy: input.createdBy,
@@ -39,6 +49,12 @@ export async function createProject(input) {
             throw e;
         }
     }
+    if (Array.isArray(input.vendorIds) && input.vendorIds.length > 0) {
+        const validVendorIds = input.vendorIds.filter((vid) => Types.ObjectId.isValid(vid));
+        if (validVendorIds.length > 0) {
+            await Vendor.updateMany({ _id: { $in: validVendorIds } }, { $addToSet: { projectIds: String(project._id) } });
+        }
+    }
     await audit("project.created", {
         actorId: input.createdBy,
         projectId: project._id,
@@ -48,20 +64,14 @@ export async function createProject(input) {
 }
 /** Project summary metrics across all projects (for dashboard metric cards). */
 export async function getProjectStats() {
-    const [tenantProjects, projectAdminsCount] = await Promise.all([
+    const [tenantProjects, totalVendors] = await Promise.all([
         Project.find({ type: "tenant" }).select("panelLinks").lean(),
-        User.countDocuments({
-            $or: [
-                { role: "admin" },
-                { "projectRoles.0": { $exists: true } },
-            ],
-            role: { $ne: "superadmin" },
-        }),
+        Vendor.countDocuments(),
     ]);
     return {
         totalProjects: tenantProjects.length,
         totalPanels: tenantProjects.reduce((sum, p) => sum + (p.panelLinks?.length || 0), 0),
-        totalProjectAdmins: projectAdminsCount,
+        totalVendors,
     };
 }
 /** Project management list: tenant projects only. Supports optional search. */
@@ -75,10 +85,32 @@ export async function getProjects(query) {
             { projectId: { $regex: s, $options: "i" } },
         ];
     }
-    return Project.find(filter)
+    const projects = await Project.find(filter)
         .populate("createdBy", "name email")
         .sort({ createdAt: -1 })
         .lean();
+    if (!projects.length) return [];
+    const pidStrings = projects.map((p) => String(p._id));
+    const vendors = await Vendor.find({ projectIds: { $in: pidStrings } })
+        .select("name email phoneNumber isActive projectIds")
+        .lean();
+    return projects.map((p) => {
+        const pidStr = String(p._id);
+        const assignedVendors = vendors
+            .filter((v) => Array.isArray(v.projectIds) && v.projectIds.includes(pidStr))
+            .map((v) => ({
+            id: String(v._id),
+            name: v.name,
+            email: v.email,
+            phoneNumber: v.phoneNumber ?? null,
+            isActive: v.isActive ?? true,
+        }));
+        return {
+            ...p,
+            vendorIds: assignedVendors.map((v) => v.id),
+            assignedVendors,
+        };
+    });
 }
 /** Get single tenant project details by ID or custom projectId */
 export async function getProjectById(projectId) {
@@ -90,7 +122,22 @@ export async function getProjectById(projectId) {
         .lean();
     if (!project)
         throw httpError(404, "PROJECT_NOT_FOUND", "Project not found");
-    return project;
+    const pidStr = String(project._id);
+    const vendors = await Vendor.find({ projectIds: pidStr })
+        .select("name email phoneNumber isActive")
+        .lean();
+    const assignedVendors = vendors.map((v) => ({
+        id: String(v._id),
+        name: v.name,
+        email: v.email,
+        phoneNumber: v.phoneNumber ?? null,
+        isActive: v.isActive ?? true,
+    }));
+    return {
+        ...project,
+        vendorIds: assignedVendors.map((v) => v.id),
+        assignedVendors,
+    };
 }
 /** Feeds the platform dropdown: every project with its roles. */
 export async function getProjectsWithRoles() {
@@ -138,12 +185,24 @@ export async function updateProject(projectId, data, actorId) {
     if (!project)
         throw httpError(404, "PROJECT_NOT_FOUND", "Project not found");
     if (data.name !== undefined)
-        project.name = data.name.trim();
+        project.name = toProperName(data.name);
     if (data.description !== undefined)
         project.description = data.description.trim();
     if (data.panelLinks !== undefined)
         project.panelLinks = data.panelLinks;
     await project.save();
+    if (Array.isArray(data.vendorIds)) {
+        const pidStr = String(project._id);
+        const validVendorIds = data.vendorIds
+            .filter((vid) => Types.ObjectId.isValid(vid))
+            .map((vid) => new Types.ObjectId(vid));
+        await Promise.all([
+            Vendor.updateMany({ _id: { $nin: validVendorIds }, projectIds: pidStr }, { $pull: { projectIds: pidStr } }),
+            validVendorIds.length
+                ? Vendor.updateMany({ _id: { $in: validVendorIds } }, { $addToSet: { projectIds: pidStr } })
+                : Promise.resolve(),
+        ]);
+    }
     await audit("project.updated", { actorId, projectId: project._id, after: { name: project.name, description: project.description, panelLinks: project.panelLinks } });
     return project;
 }
@@ -156,6 +215,26 @@ export async function deleteProject(projectId, actorId) {
         throw httpError(404, "PROJECT_NOT_FOUND", "Project not found");
     if (project.type === "platform")
         throw httpError(403, "PLATFORM_LOCKED", "The platform project cannot be deleted");
+    const pidStr = String(project._id);
+    const [assignedUsersCount, assignedVendorsCount] = await Promise.all([
+        User.countDocuments({
+            $or: [
+                { projectIds: pidStr },
+                { "projectRoles.projectId": project._id },
+            ],
+        }),
+        Vendor.countDocuments({ projectIds: pidStr }),
+    ]);
+    if (assignedUsersCount > 0 || assignedVendorsCount > 0) {
+        const parts = [];
+        if (assignedUsersCount > 0) parts.push(`${assignedUsersCount} user${assignedUsersCount === 1 ? "" : "s"}`);
+        if (assignedVendorsCount > 0) parts.push(`${assignedVendorsCount} vendor${assignedVendorsCount === 1 ? "" : "s"}`);
+        throw httpError(
+            409,
+            "PROJECT_IN_USE",
+            `Cannot delete project "${project.name}" because it is assigned to ${parts.join(" and ")}. Please unassign them first.`
+        );
+    }
     await Project.deleteOne({ _id: project._id });
     await audit("project.deleted", {
         actorId,

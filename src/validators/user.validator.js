@@ -139,6 +139,7 @@ export const resetPasswordSchema = z.object({
     body: z
         .object({
         password: passwordField,
+        logoutAllDevices: z.boolean().optional().default(false),
     })
         .strict(),
     params: z

@@ -66,7 +66,7 @@ export const resetPassword = async (_req, res, next) => {
     try {
         const validated = res.locals.validated;
         const auth = res.locals.auth;
-        const result = await resetUserPasswordService(validated.params.id, validated.body.password, auth);
+        const result = await resetUserPasswordService(validated.params.id, validated.body.password, auth, Boolean(validated.body.logoutAllDevices));
         return apiManager.success(res, "User password reset successfully", result);
     }
     catch (error) {

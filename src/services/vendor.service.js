@@ -1,0 +1,360 @@
+import { Types } from "mongoose";
+import { Vendor } from "../models/vendor.model.js";
+import { User } from "../models/user.model.js";
+import { Project } from "../models/project.model.js";
+import { AuditLog } from "../models/audit-log.model.js";
+import { hashPassword } from "../utils/password.util.js";
+import { audit, formatAuditEntry } from "./audit.service.js";
+
+export class VendorServiceError extends Error {
+  constructor(message, statusCode, code) {
+    super(message);
+    this.name = "VendorServiceError";
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+function formatVendor(doc) {
+  const projectIds = Array.isArray(doc.projectIds) ? doc.projectIds.map(String) : [];
+  return {
+    id: doc._id.toString(),
+    name: doc.name,
+    email: doc.email,
+    phoneNumber: doc.phoneNumber ?? null,
+    projectIds,
+    isActive: doc.isActive ?? true,
+    createdById: doc.createdBy ? String(doc.createdBy) : null,
+    lastLoginAt: doc.lastLoginAt ?? null,
+    lastLoginIp: doc.lastLoginIp ?? null,
+    lastLoginDevice: doc.lastLoginDevice ?? null,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+async function enrichVendors(formattedList) {
+  if (!formattedList.length) return formattedList;
+  const projectIds = Array.from(new Set(formattedList.flatMap((v) => v.projectIds ?? []).filter(Boolean)));
+  const creatorIds = Array.from(new Set(formattedList.map((v) => v.createdById).filter(Boolean)));
+
+  const validProjectIds = projectIds.filter((id) => Types.ObjectId.isValid(id));
+  const validCreatorIds = creatorIds.filter((id) => Types.ObjectId.isValid(id));
+
+  const [projects, creators] = await Promise.all([
+    validProjectIds.length ? Project.find({ _id: { $in: validProjectIds } }).select("name").lean() : [],
+    validCreatorIds.length ? User.find({ _id: { $in: validCreatorIds } }).select("name email").lean() : [],
+  ]);
+
+  const projectMap = new Map(projects.map((p) => [String(p._id), p.name]));
+  const creatorMap = new Map(creators.map((c) => [String(c._id), c.name || c.email || "Admin"]));
+
+  return formattedList.map((v) => ({
+    ...v,
+    assignedProjects: (v.projectIds ?? []).map((pid) => ({
+      id: pid,
+      name: projectMap.get(pid) ?? pid,
+    })),
+    createdBy: v.createdById
+      ? { id: v.createdById, name: creatorMap.get(v.createdById) ?? "Admin" }
+      : null,
+  }));
+}
+
+async function enrichVendor(formatted) {
+  const [enriched] = await enrichVendors([formatted]);
+  return enriched;
+}
+
+export async function listVendors(query) {
+  const filter = {};
+  const andConditions = [];
+
+  if (query.isActive !== undefined) {
+    filter.isActive = query.isActive;
+  }
+  if (query.projectId) {
+    filter.projectIds = query.projectId;
+  }
+  if (query.search) {
+    const escaped = query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    andConditions.push({
+      $or: [
+        { name: { $regex: escaped, $options: "i" } },
+        { email: { $regex: escaped, $options: "i" } },
+        { phoneNumber: { $regex: escaped, $options: "i" } },
+      ],
+    });
+  }
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
+  }
+
+  const page = query.page || 1;
+  const limit = query.limit || 10;
+  const skip = (page - 1) * limit;
+  const sortBy = query.sortBy || "createdAt";
+  const sortOrder = query.sortOrder === "asc" ? 1 : -1;
+
+  const [total, docs] = await Promise.all([
+    Vendor.countDocuments(filter),
+    Vendor.find(filter)
+      .sort({ [sortBy]: sortOrder })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  const formatted = await enrichVendors(docs.map(formatVendor));
+  return {
+    vendors: formatted,
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+      hasNextPage: page * limit < total,
+      hasPrevPage: page > 1,
+    },
+  };
+}
+
+export async function getVendorById(id) {
+  const vendor = await Vendor.findById(id).lean();
+  if (!vendor) {
+    throw new VendorServiceError("Vendor not found", 404, "VENDOR_NOT_FOUND");
+  }
+  return enrichVendor(formatVendor(vendor));
+}
+
+export async function getVendorAuditLogs(id, page = 1, limit = 25) {
+  if (!Types.ObjectId.isValid(id)) {
+    throw new VendorServiceError("Invalid vendor ID", 400, "INVALID_ID");
+  }
+  const oid = new Types.ObjectId(id);
+  const skip = (page - 1) * limit;
+  const filter = { $or: [{ actorId: oid }, { targetId: oid }] };
+  const [total, logs] = await Promise.all([
+    AuditLog.countDocuments(filter),
+    AuditLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+  ]);
+
+  const userIds = new Set();
+  const vendorIds = new Set();
+  const projectIds = new Set();
+  for (const l of logs) {
+    if (l.actorId) userIds.add(String(l.actorId));
+    if (l.targetId) {
+      vendorIds.add(String(l.targetId));
+      userIds.add(String(l.targetId));
+    }
+    if (l.projectId) projectIds.add(String(l.projectId));
+  }
+
+  const [users, vendors, projects] = await Promise.all([
+    userIds.size > 0 ? User.find({ _id: { $in: [...userIds] } }).select("name email").lean() : [],
+    vendorIds.size > 0 ? Vendor.find({ _id: { $in: [...vendorIds] } }).select("name email").lean() : [],
+    projectIds.size > 0 ? Project.find({ _id: { $in: [...projectIds] } }).select("name").lean() : [],
+  ]);
+
+  const usersById = Object.fromEntries([
+    ...vendors.map((v) => [String(v._id), v]),
+    ...users.map((u) => [String(u._id), u]),
+  ]);
+
+  const lookups = {
+    usersById,
+    projectsById: Object.fromEntries(projects.map((p) => [String(p._id), p])),
+  };
+
+  return {
+    logs: logs.map((l) => {
+      const formatted = formatAuditEntry(l, lookups);
+      return {
+        id: String(l._id),
+        event: l.event,
+        action: formatted.title,
+        description: formatted.description || l.description || formatted.title,
+        before: l.before ?? null,
+        after: l.after ?? null,
+        ipAddress: l.ip ?? null,
+        device: l.device ?? null,
+        createdAt: l.createdAt,
+      };
+    }),
+    pagination: {
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+}
+
+async function assertUniqueVendorContact({ email, phoneNumber, excludeVendorId }) {
+  if (email) {
+    const vendorFilter = excludeVendorId ? { email, _id: { $ne: excludeVendorId } } : { email };
+    const existingVendor = await Vendor.findOne(vendorFilter).select("_id").lean();
+    if (existingVendor) {
+      throw new VendorServiceError("A vendor with this email already exists", 409, "VENDOR_ALREADY_EXISTS");
+    }
+  }
+  const trimmedPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : "";
+  if (trimmedPhone) {
+    const digits = trimmedPhone.replace(/\D/g, "");
+    const phonePattern =
+      digits.length >= 10
+        ? new RegExp(`^\\+?\\s*${digits.split("").join("[\\s()-]*")}$`)
+        : new RegExp(`^${trimmedPhone.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+    const phoneVendorFilter = excludeVendorId
+      ? { phoneNumber: phonePattern, _id: { $ne: excludeVendorId } }
+      : { phoneNumber: phonePattern };
+    const existingPhoneVendor = await Vendor.findOne(phoneVendorFilter).select("_id").lean();
+    if (existingPhoneVendor) {
+      throw new VendorServiceError("A vendor with this phone number already exists", 409, "PHONE_ALREADY_EXISTS");
+    }
+  }
+}
+
+function toProperName(val) {
+  return String(val || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+export async function createVendor(input, currentAuth) {
+  await assertUniqueVendorContact({ email: input.email, phoneNumber: input.phoneNumber });
+  const passwordHash = await hashPassword(input.password);
+  const newVendor = await Vendor.create({
+    name: toProperName(input.name),
+    email: input.email,
+    passwordHash,
+    phoneNumber: input.phoneNumber ?? null,
+    projectIds: input.projectIds ?? [],
+    isActive: input.isActive ?? true,
+    createdBy: currentAuth?.userId || null,
+  });
+
+  if (currentAuth?.userId) {
+    await audit("vendor.created", {
+      actorId: currentAuth.userId,
+      targetId: newVendor._id,
+      after: {
+        name: newVendor.name,
+        email: newVendor.email,
+        isActive: newVendor.isActive,
+      },
+    });
+  }
+  return enrichVendor(formatVendor(newVendor.toObject()));
+}
+
+export async function updateVendor(id, input, currentAuth) {
+  const vendor = await Vendor.findById(id);
+  if (!vendor) {
+    throw new VendorServiceError("Vendor not found", 404, "VENDOR_NOT_FOUND");
+  }
+  const beforeSnapshot = {
+    name: vendor.name,
+    email: vendor.email,
+    phoneNumber: vendor.phoneNumber ?? null,
+    isActive: vendor.isActive,
+  };
+
+  if (input.email && input.email !== vendor.email) {
+    await assertUniqueVendorContact({ email: input.email, excludeVendorId: id });
+    vendor.email = input.email;
+  }
+  if (input.name !== undefined) vendor.name = toProperName(input.name);
+  if (input.phoneNumber !== undefined) {
+    if (input.phoneNumber && input.phoneNumber !== vendor.phoneNumber) {
+      await assertUniqueVendorContact({ phoneNumber: input.phoneNumber, excludeVendorId: id });
+    }
+    vendor.phoneNumber = input.phoneNumber;
+  }
+  if (input.projectIds !== undefined) vendor.projectIds = input.projectIds;
+  if (input.isActive !== undefined) vendor.isActive = input.isActive;
+
+  await vendor.save();
+
+  if (currentAuth?.userId) {
+    await audit("vendor.updated", {
+      actorId: currentAuth.userId,
+      targetId: vendor._id,
+      before: beforeSnapshot,
+      after: {
+        name: vendor.name,
+        email: vendor.email,
+        phoneNumber: vendor.phoneNumber ?? null,
+        isActive: vendor.isActive,
+      },
+    });
+  }
+  return enrichVendor(formatVendor(vendor.toObject()));
+}
+
+export async function updateVendorStatus(id, isActive, currentAuth) {
+  const vendor = await Vendor.findById(id);
+  if (!vendor) {
+    throw new VendorServiceError("Vendor not found", 404, "VENDOR_NOT_FOUND");
+  }
+  const previousStatus = vendor.isActive;
+  vendor.isActive = isActive;
+  await vendor.save();
+
+  if (currentAuth?.userId) {
+    await audit("vendor.status_changed", {
+      actorId: currentAuth.userId,
+      targetId: vendor._id,
+      before: { isActive: previousStatus },
+      after: { isActive: vendor.isActive },
+    });
+  }
+  return enrichVendor(formatVendor(vendor.toObject()));
+}
+
+export async function resetVendorPassword(id, newPassword, currentAuth) {
+  const vendor = await Vendor.findById(id);
+  if (!vendor) {
+    throw new VendorServiceError("Vendor not found", 404, "VENDOR_NOT_FOUND");
+  }
+  vendor.passwordHash = await hashPassword(newPassword);
+  await vendor.save();
+
+  if (currentAuth?.userId) {
+    await audit("vendor.password_reset", {
+      actorId: currentAuth.userId,
+      targetId: vendor._id,
+    });
+  }
+  return enrichVendor(formatVendor(vendor.toObject()));
+}
+
+export async function deleteVendor(id, currentAuth) {
+  const vendor = await Vendor.findById(id);
+  if (!vendor) {
+    throw new VendorServiceError("Vendor not found", 404, "VENDOR_NOT_FOUND");
+  }
+  const beforeSnapshot = {
+    name: vendor.name,
+    email: vendor.email,
+    phoneNumber: vendor.phoneNumber ?? null,
+    isActive: vendor.isActive,
+  };
+  await Vendor.findByIdAndDelete(id);
+
+  if (currentAuth?.userId) {
+    await audit("vendor.deleted", {
+      actorId: currentAuth.userId,
+      targetId: vendor._id,
+      before: beforeSnapshot,
+    });
+  }
+  return {
+    id: vendor._id.toString(),
+    deleted: true,
+  };
+}

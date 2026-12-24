@@ -2,6 +2,7 @@
 import { Router } from "express";
 import { authenticate } from "../middleware/authenticate.middleware.js";
 import { requireSuperAdmin } from "../middleware/require-super-admin.middleware.js";
+import { requirePlatformPermission } from "../middleware/require-platform-permission.middleware.js";
 import { validate, objectIdParams } from "../middleware/validate.middleware.js";
 import * as v from "../validators/rbac.validator.js";
 import * as project from "../controllers/project.controller.js";
@@ -20,24 +21,25 @@ platform.get("/roles", async (_req, res, next) => {
         next(e);
     }
 });
-platform.use(authenticate, requireSuperAdmin);
+platform.use(authenticate);
 // ── PROJECT MANAGEMENT ──────────────────────────────────────────────────────
 /** Summary metrics across all projects (for dashboard metric cards) */
-platform.get("/projects/stats", project.getProjectStats);
+platform.get("/projects/stats", requirePlatformPermission("projects:view", "dashboard:view"), project.getProjectStats);
 /** List all tenant projects */
-platform.get("/projects", project.getProjects);
+platform.get("/projects", requirePlatformPermission("projects:view", "dashboard:view", "users:view", "vendors:view", "reports:view"), project.getProjects);
 /** Create a new tenant project */
-platform.post("/projects", validate(v.createProjectDto), project.createProject);
+platform.post("/projects", requirePlatformPermission("projects:create"), validate(v.createProjectDto), project.createProject);
 /** Projects with their roles (for dropdowns) */
-platform.get("/projects-with-roles", project.getProjectsWithRoles);
+platform.get("/projects-with-roles", requirePlatformPermission("projects:view", "users:view", "roles:view"), project.getProjectsWithRoles);
 // fetch role from the projects 
-platform.get("/projects/:projectId/roles", getRolesByProject);
+platform.get("/projects/:projectId/roles", requirePlatformPermission("projects:view", "roles:view"), getRolesByProject);
 /** Get single tenant project details */
-platform.get("/projects/:projectId", objectIdParams("projectId"), project.getProjectById);
-/** Update a project's details / status */
-platform.patch("/projects/:projectId", objectIdParams("projectId"), validate(v.updateProjectDto), project.updateProject);
+platform.get("/projects/:projectId", requirePlatformPermission("projects:view", "dashboard:view", "users:view", "vendors:view"), objectIdParams("projectId"), project.getProjectById);
+/** Update a project's details */
+platform.patch("/projects/:projectId", requirePlatformPermission("projects:modify"), objectIdParams("projectId"), validate(v.updateProjectDto), project.updateProject);
 /** Delete a tenant project */
-platform.delete("/projects/:projectId", objectIdParams("projectId"), project.deleteProject);
+platform.delete("/projects/:projectId", requirePlatformPermission("projects:delete"), objectIdParams("projectId"), project.deleteProject);
+platform.use(requireSuperAdmin);
 // ── PROJECT ADMIN MANAGEMENT ──────────────────────────────────────────────────
 /** List all Project Admins (for dropdowns and admin management) */
 platform.get("/project-admins", pu.listProjectAdmins);

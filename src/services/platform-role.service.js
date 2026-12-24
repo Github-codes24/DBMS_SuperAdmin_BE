@@ -213,6 +213,15 @@ function withImpliedViewPermissions(perms = []) {
   return [...set];
 }
 
+function toProperName(val) {
+  return String(val || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 export async function createPlatformRole(input, actorId) {
   await ensureSuperAdminRole();
   const normalizedName = normalizeRoleName(input.name);
@@ -228,7 +237,7 @@ export async function createPlatformRole(input, actorId) {
     throw httpError(409, "ROLE_EXISTS", `Role '${normalizedName}' already exists`);
   }
 
-  const rawDisplayName = String(input.name || "").trim();
+  const rawDisplayName = toProperName(input.name);
   const role = await PlatformRole.create({
     name: normalizedName,
     displayName: rawDisplayName || normalizedName,
@@ -293,7 +302,7 @@ export async function updatePlatformRole(roleId, input, actorId) {
       }
       role.name = normalizedName;
     }
-    role.displayName = String(input.name || "").trim() || role.name;
+    role.displayName = toProperName(input.name) || role.name;
   }
 
   if (input.description !== undefined) {

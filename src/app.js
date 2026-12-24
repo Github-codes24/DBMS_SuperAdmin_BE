@@ -8,6 +8,7 @@ import { apiManager } from "./utils/api-manager.util.js";
 import authRoutes from "./routes/auth.route.js";
 import testRoutes from "./routes/test.route.js";
 import userRoutes from "./routes/user.route.js";
+import vendorRoutes from "./routes/vendor.route.js";
 import permissionRoutes from "./routes/permission.route.js";
 import platformRoutes from "./routes/platform.route.js";
 import settingsRouter from "./routes/setting.route.js";
@@ -85,6 +86,7 @@ app.get("/api/health", (_req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/test", testRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/vendors", vendorRoutes);
 app.use("/api/permissions", permissionRoutes);
 app.use("/api/platform", platformRoutes);
 app.use("/api/settings", settingsRouter);

@@ -8,6 +8,7 @@ export const PLATFORM_ACTIONS = [
 export const SIDEBAR_MODULES = [
   { key: "dashboard", label: "Dashboard", description: "Platform overview and live telemetry" },
   { key: "users", label: "User Management", description: "Manage users, roles, and access" },
+  { key: "vendors", label: "Vendor Management", description: "Manage vendors and project assignments" },
   { key: "projects", label: "Project Management", description: "Manage projects, panels, and admins" },
   { key: "roles", label: "Roles & Permissions", description: "Manage platform roles and privileges" },
   { key: "reports", label: "Reports & Analytics", description: "Generate and export platform reports" },

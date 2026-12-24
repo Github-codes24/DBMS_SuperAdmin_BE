@@ -95,6 +95,14 @@ export function emitUserDeactivated(userId, payload = {}) {
   });
 }
 
+export function emitUserForceLogout(userId, payload = {}) {
+  if (!io || !userId) return;
+  io.to(`user:${String(userId)}`).emit("user:force-logout", {
+    userId: String(userId),
+    ...payload,
+  });
+}
+
 export function syncSocketUserRooms(userId, newRole, newPlatformRoleId) {
   if (!io || !userId) return;
   const userRoom = `user:${String(userId)}`;

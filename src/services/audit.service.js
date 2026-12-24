@@ -128,6 +128,38 @@ export function formatAuditEntry(log, lookups = {}) {
                 description: `Deleted user account ${quotedTarget}${byActor}.`,
             };
 
+        case "vendor.created":
+            return {
+                title: "Vendor Account Created",
+                description: `Created vendor account ${quotedTarget || "for a new vendor"}${byActor}.`,
+            };
+        case "vendor.updated": {
+            const changed = summarizeChangedFields(log.before, log.after);
+            const detail = changed.length > 0 ? ` (Updated: ${changed.join(", ")})` : "";
+            return {
+                title: "Vendor Profile Updated",
+                description: `Updated vendor account ${quotedTarget}${detail}${byActor}.`,
+            };
+        }
+        case "vendor.status_changed": {
+            const nextActive = log.after?.isActive;
+            const statusText = nextActive === true ? "Activated" : nextActive === false ? "Deactivated" : "Updated status for";
+            return {
+                title: nextActive === true ? "Vendor Activated" : nextActive === false ? "Vendor Deactivated" : "Vendor Status Changed",
+                description: `${statusText} vendor account ${quotedTarget}${byActor}.`,
+            };
+        }
+        case "vendor.password_reset":
+            return {
+                title: "Vendor Password Reset",
+                description: `Reset password for vendor ${quotedTarget}${byActor}.`,
+            };
+        case "vendor.deleted":
+            return {
+                title: "Vendor Account Deleted",
+                description: `Deleted vendor account ${quotedTarget}${byActor}.`,
+            };
+
         case "platform_role.created":
             return {
                 title: "Platform Role Created",

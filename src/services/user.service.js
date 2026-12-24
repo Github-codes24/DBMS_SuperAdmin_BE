@@ -310,7 +310,7 @@ import { Project } from "../models/project.model.js";
 import { hashPassword } from "../utils/password.util.js";
 import { normalizeRoleName } from "../constants/platform-modules.constant.js";
 import { resolvePermissionsForUser } from "./platform-role.service.js";
-import { emitUserRoleUpdated, emitUserDeactivated, syncSocketUserRooms } from "../socket/socket.js";
+import { emitUserRoleUpdated, emitUserDeactivated, emitUserForceLogout, syncSocketUserRooms } from "../socket/socket.js";
 export class UserServiceError extends Error {
     statusCode;
     code;
@@ -773,6 +773,39 @@ export async function getUserAuditLogs(id, page = 1, limit = 25) {
     };
 }
 /* ------------------------------ commands ------------------------------ */
+async function assertUniqueUserContact({ email, phoneNumber, excludeUserId }) {
+    if (email) {
+        const userFilter = excludeUserId ? { email, _id: { $ne: excludeUserId } } : { email };
+        const existingUser = await User.findOne(userFilter).select("_id").lean();
+        if (existingUser) {
+            throw new UserServiceError("A user with this email already exists", 409, "USER_ALREADY_EXISTS");
+        }
+    }
+    const trimmedPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : "";
+    if (trimmedPhone) {
+        const digits = trimmedPhone.replace(/\D/g, "");
+        const phonePattern = digits.length >= 10
+            ? new RegExp(`^\\+?\\s*${digits.split("").join("[\\s()-]*")}$`)
+            : new RegExp(`^${trimmedPhone.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+        const phoneUserFilter = excludeUserId
+            ? { phoneNumber: phonePattern, _id: { $ne: excludeUserId } }
+            : { phoneNumber: phonePattern };
+        const existingPhoneUser = await User.findOne(phoneUserFilter).select("_id").lean();
+        if (existingPhoneUser) {
+            throw new UserServiceError("A user with this phone number already exists", 409, "PHONE_ALREADY_EXISTS");
+        }
+    }
+}
+
+function toProperName(val) {
+    return String(val || "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+        .join(" ");
+}
+
 export async function createUser(input, currentAuth) {
     const rawRole = input.role ?? "user";
     const resolved = await assertRoleExistsInRolesSchema(rawRole);
@@ -783,13 +816,10 @@ export async function createUser(input, currentAuth) {
     if (isSuperAdminRole(role) && input.projectRoles?.length) {
         throw new UserServiceError("A Super Admin does not hold project roles", 400, "NOT_ALLOWED");
     }
-    const existing = await User.findOne({ email: input.email });
-    if (existing) {
-        throw new UserServiceError("A user with this email already exists", 409, "USER_ALREADY_EXISTS");
-    }
+    await assertUniqueUserContact({ email: input.email, phoneNumber: input.phoneNumber });
     const passwordHash = await hashPassword(input.password);
     const newUser = await User.create({
-        name: input.name,
+        name: toProperName(input.name),
         email: input.email,
         passwordHash,
         phoneNumber: input.phoneNumber ?? null,
@@ -851,19 +881,16 @@ export async function updateUser(id, input, currentAuth) {
         }
     }
     if (input.email && input.email !== user.email) {
-        const existing = await User.findOne({
-            email: input.email,
-            _id: { $ne: id },
-        });
-        if (existing) {
-            throw new UserServiceError("A user with this email already exists", 409, "USER_ALREADY_EXISTS");
-        }
+        await assertUniqueUserContact({ email: input.email, excludeUserId: id });
         user.email = input.email;
     }
     if (input.name !== undefined) {
-        user.name = input.name;
+        user.name = toProperName(input.name);
     }
     if (input.phoneNumber !== undefined) {
+        if (input.phoneNumber && input.phoneNumber !== user.phoneNumber) {
+            await assertUniqueUserContact({ phoneNumber: input.phoneNumber, excludeUserId: id });
+        }
         user.set("phoneNumber", input.phoneNumber);
     }
     if (input.projectIds !== undefined) {
@@ -976,29 +1003,30 @@ export async function updateUserStatus(id, isActive, currentAuth) {
     }
     return enrichUser(formatUser(user.toObject()));
 }
-export async function resetUserPassword(id, newPassword, currentAuth) {
+export async function resetUserPassword(id, newPassword, currentAuth, logoutAllDevices = false) {
     const user = await User.findById(id);
     if (!user) {
         throw new UserServiceError("User not found", 404, "USER_NOT_FOUND");
     }
-    const beforeSnapshot = {
-        name: user.name,
-        email: user.email,
-        phoneNumber: user.phoneNumber ?? null,
-        role: user.role,
-        isActive: user.isActive,
-    };
     if (isSuperAdminRole(user.role) && !isSuperAdminRole(currentAuth.role)) {
         throw new UserServiceError("Only Super Admins can reset a Super Admin password", 403, "FORBIDDEN");
     }
     user.passwordHash = await hashPassword(newPassword);
-    user.tokenVersion += 1; // CHANGED: existing sessions stop working
+    if (logoutAllDevices) {
+        user.tokenVersion += 1;
+    }
     await user.save();
-    await revokeSessions(user._id.toString());
+    if (logoutAllDevices) {
+        await revokeSessions(user._id.toString());
+        emitUserForceLogout(user._id, {
+            reason: "Your password was reset by an administrator. Please log in again.",
+        });
+    }
     if (currentAuth?.userId) {
         await audit("user.password_reset", {
             actorId: currentAuth.userId,
             targetId: user._id,
+            after: { logoutAllDevices: Boolean(logoutAllDevices) },
         });
     }
     return formatUser(user.toObject());
