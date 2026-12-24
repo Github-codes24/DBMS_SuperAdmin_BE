@@ -20,23 +20,13 @@ async function getNextProjectId() {
 }
 export async function createProject(input) {
     const projectId = await getNextProjectId();
-    const adminObjectId = input.adminId && Types.ObjectId.isValid(input.adminId)
-        ? new Types.ObjectId(input.adminId)
-        : undefined;
     const project = await Project.create({
         projectId,
         name: input.name.trim(),
         description: input.description?.trim() ?? "",
-        logo: input.logo?.trim() ?? "",
-        theme: input.theme?.trim() ?? "#f96321",
-        startDate: input.startDate ?? "",
-        endDate: input.endDate ?? "",
-        status: input.status ?? "active",
         type: "tenant",
         createdBy: input.createdBy,
-        adminId: adminObjectId,
         panelLinks: input.panelLinks ?? [],
-        userTypes: input.userTypes ?? [],
     });
     // NEW: create modules (and their permissions) for every panel
     const items = (input.panels ?? []).flatMap((p) => p.modules.map((m) => ({ ...m, panel: p.name })));
@@ -59,7 +49,7 @@ export async function createProject(input) {
 /** Project summary metrics across all projects (for dashboard metric cards). */
 export async function getProjectStats() {
     const [tenantProjects, projectAdminsCount] = await Promise.all([
-        Project.find({ type: "tenant" }).select("status").lean(),
+        Project.find({ type: "tenant" }).select("panelLinks").lean(),
         User.countDocuments({
             $or: [
                 { role: "admin" },
@@ -70,19 +60,13 @@ export async function getProjectStats() {
     ]);
     return {
         totalProjects: tenantProjects.length,
-        activeProjects: tenantProjects.filter((p) => p.status === "active").length,
-        completedProjects: tenantProjects.filter((p) => p.status === "completed").length,
+        totalPanels: tenantProjects.reduce((sum, p) => sum + (p.panelLinks?.length || 0), 0),
         totalProjectAdmins: projectAdminsCount,
-        onHoldProjects: tenantProjects.filter((p) => p.status === "on_hold").length,
-        upcomingProjects: tenantProjects.filter((p) => p.status === "upcoming").length,
     };
 }
-/** Project management list: tenant projects only. Supports optional search and status filter. */
+/** Project management list: tenant projects only. Supports optional search. */
 export async function getProjects(query) {
     const filter = { type: "tenant" };
-    if (query?.status && query.status !== "all") {
-        filter.status = query.status;
-    }
     if (query?.search && query.search.trim()) {
         const s = query.search.trim();
         filter.$or = [
@@ -92,7 +76,6 @@ export async function getProjects(query) {
         ];
     }
     return Project.find(filter)
-        .populate("adminId", "name email role phone username")
         .populate("createdBy", "name email")
         .sort({ createdAt: -1 })
         .lean();
@@ -103,7 +86,6 @@ export async function getProjectById(projectId) {
         ? { _id: projectId }
         : { projectId: projectId };
     const project = await Project.findOne(query)
-        .populate("adminId", "name email role phone username")
         .populate("createdBy", "name email")
         .lean();
     if (!project)
@@ -113,7 +95,7 @@ export async function getProjectById(projectId) {
 /** Feeds the platform dropdown: every project with its roles. */
 export async function getProjectsWithRoles() {
     const [projects, roles] = await Promise.all([
-        Project.find().select("projectId name type status").lean(),
+        Project.find().select("projectId name type").lean(),
         Role.find()
             .select("name projectId isSystem isActive")
             .sort({ name: 1 })
@@ -155,36 +137,14 @@ export async function updateProject(projectId, data, actorId) {
     const project = await Project.findOne(query);
     if (!project)
         throw httpError(404, "PROJECT_NOT_FOUND", "Project not found");
-    if (project.type === "platform" && data.status === "inactive")
-        throw httpError(403, "PLATFORM_LOCKED", "The platform project cannot be deactivated");
     if (data.name !== undefined)
         project.name = data.name.trim();
     if (data.description !== undefined)
         project.description = data.description.trim();
-    if (data.logo !== undefined)
-        project.logo = data.logo.trim();
-    if (data.theme !== undefined)
-        project.theme = data.theme.trim();
-    if (data.startDate !== undefined)
-        project.startDate = data.startDate;
-    if (data.endDate !== undefined)
-        project.endDate = data.endDate;
-    if (data.status !== undefined)
-        project.status = data.status;
     if (data.panelLinks !== undefined)
         project.panelLinks = data.panelLinks;
-    if (data.userTypes !== undefined)
-        project.userTypes = data.userTypes;
-    if (data.adminId !== undefined) {
-        if (data.adminId && Types.ObjectId.isValid(data.adminId)) {
-            project.adminId = new Types.ObjectId(data.adminId);
-        }
-        else {
-            project.adminId = null;
-        }
-    }
     await project.save();
-    await audit("project.updated", { actorId, projectId: project._id, after: data });
+    await audit("project.updated", { actorId, projectId: project._id, after: { name: project.name, description: project.description, panelLinks: project.panelLinks } });
     return project;
 }
 export async function deleteProject(projectId, actorId) {
@@ -207,7 +167,7 @@ export async function deleteProject(projectId, actorId) {
 export async function getMyProjects(userId, userRole) {
     if (userRole === "superadmin") {
         return Project.find({ type: "tenant" })
-            .select("projectId name description status createdAt updatedAt")
+            .select("projectId name description createdAt updatedAt")
             .sort({ createdAt: -1 });
     }
     const user = await User.findById(userId).select("projectRoles");
@@ -220,7 +180,6 @@ export async function getMyProjects(userId, userRole) {
         return [];
     return Project.find({
         _id: { $in: ids },
-        status: "active",
         type: "tenant",
-    }).select("projectId name description status createdAt updatedAt");
+    }).select("projectId name description createdAt updatedAt");
 }
