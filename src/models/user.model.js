@@ -52,6 +52,12 @@ import mongoose, { Schema } from "mongoose";
 //   },
 // );
 const userSchema = new Schema({
+    userId: {
+        type: String,
+        unique: true,
+        sparse: true,
+        trim: true,
+    },
     name: {
         type: String,
         required: true,

@@ -160,6 +160,35 @@ export function formatAuditEntry(log, lookups = {}) {
                 description: `Deleted vendor account ${quotedTarget}${byActor}.`,
             };
 
+        case "telecaller.created":
+            return {
+                title: "Telecaller Account Created",
+                description: `Created telecaller account ${quotedTarget || "for a new telecaller"}${byActor}.`,
+            };
+        case "telecaller.updated": {
+            const changed = summarizeChangedFields(log.before, log.after);
+            const detail = changed.length > 0 ? ` (Updated: ${changed.join(", ")})` : "";
+            return {
+                title: "Telecaller Profile Updated",
+                description: `Updated telecaller account ${quotedTarget}${detail}${byActor}.`,
+            };
+        }
+        case "telecaller.status_changed":
+            return {
+                title: "Telecaller Status Changed",
+                description: `Updated status of telecaller ${quotedTarget}${log.after?.status ? ` to ${log.after.status}` : ""}${byActor}.`,
+            };
+        case "telecaller.password_reset":
+            return {
+                title: "Telecaller Password Reset",
+                description: `Reset password for telecaller ${quotedTarget}${byActor}.`,
+            };
+        case "telecaller.deleted":
+            return {
+                title: "Telecaller Account Deleted",
+                description: `Deleted telecaller account ${quotedTarget}${byActor}.`,
+            };
+
         case "platform_role.created":
             return {
                 title: "Platform Role Created",

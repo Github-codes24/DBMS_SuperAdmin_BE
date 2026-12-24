@@ -4,20 +4,12 @@ import { Role } from "../models/role.model.js";
 import { User } from "../models/user.model.js";
 import { Vendor } from "../models/vendor.model.js";
 import { Counter } from "../models/counter.model.js";
+import { getNextPrefixedId } from "../utils/id-generator.util.js";
 import { httpError } from "../utils/http-error.util.js";
 import { audit } from "./audit.service.js";
 import { createModules } from "./module.service.js";
 async function getNextProjectId() {
-    const exists = await Counter.exists({ _id: "project" });
-    if (!exists) {
-        const all = await Project.find({ projectId: /^PID-\d+$/ })
-            .select("projectId")
-            .lean();
-        const max = all.reduce((m, p) => Math.max(m, Number(p.projectId.slice(4))), 0);
-        await Counter.updateOne({ _id: "project" }, { $setOnInsert: { seq: max } }, { upsert: true }).catch(() => { });
-    }
-    const c = await Counter.findOneAndUpdate({ _id: "project" }, { $inc: { seq: 1 } }, { new: true });
-    return `PID-${String(c.seq).padStart(3, "0")}`;
+    return getNextPrefixedId("project", "PRJ", Project, "projectId");
 }
 function toProperName(val) {
     return String(val || "")

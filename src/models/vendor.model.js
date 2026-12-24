@@ -2,6 +2,12 @@ import mongoose, { Schema } from "mongoose";
 
 const vendorSchema = new Schema(
   {
+    vendorId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+    },
     name: {
       type: String,
       required: true,
@@ -26,6 +32,31 @@ const vendorSchema = new Schema(
       type: String,
       required: true,
       select: false,
+    },
+    state: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    city: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    pincode: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    status: {
+      type: String,
+      enum: ["Pending", "Active", "Inactive"],
+      default: "Pending",
+    },
+    verificationDate: {
+      type: String,
+      trim: true,
+      default: "",
     },
     projectIds: {
       type: [String],

@@ -2,8 +2,10 @@ import { Types } from "mongoose";
 import { Vendor } from "../models/vendor.model.js";
 import { User } from "../models/user.model.js";
 import { Project } from "../models/project.model.js";
+import { Telecaller } from "../models/telecaller.model.js";
 import { AuditLog } from "../models/audit-log.model.js";
 import { hashPassword } from "../utils/password.util.js";
+import { getNextPrefixedId } from "../utils/id-generator.util.js";
 import { audit, formatAuditEntry } from "./audit.service.js";
 
 export class VendorServiceError extends Error {
@@ -17,13 +19,20 @@ export class VendorServiceError extends Error {
 
 function formatVendor(doc) {
   const projectIds = Array.isArray(doc.projectIds) ? doc.projectIds.map(String) : [];
+  const derivedStatus = doc.status || (doc.isActive === false ? "Inactive" : "Active");
   return {
     id: doc._id.toString(),
+    vendorId: doc.vendorId ?? doc._id.toString(),
     name: doc.name,
     email: doc.email,
     phoneNumber: doc.phoneNumber ?? null,
+    state: doc.state ?? "",
+    city: doc.city ?? "",
+    pincode: doc.pincode ?? "",
+    status: derivedStatus,
+    verificationDate: doc.verificationDate ?? "",
     projectIds,
-    isActive: doc.isActive ?? true,
+    isActive: derivedStatus === "Active",
     createdById: doc.createdBy ? String(doc.createdBy) : null,
     lastLoginAt: doc.lastLoginAt ?? null,
     lastLoginIp: doc.lastLoginIp ?? null,
@@ -80,9 +89,12 @@ export async function listVendors(query) {
     const escaped = query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     andConditions.push({
       $or: [
+        { vendorId: { $regex: escaped, $options: "i" } },
         { name: { $regex: escaped, $options: "i" } },
         { email: { $regex: escaped, $options: "i" } },
         { phoneNumber: { $regex: escaped, $options: "i" } },
+        { state: { $regex: escaped, $options: "i" } },
+        { city: { $regex: escaped, $options: "i" } },
       ],
     });
   }
@@ -228,13 +240,22 @@ function toProperName(val) {
 export async function createVendor(input, currentAuth) {
   await assertUniqueVendorContact({ email: input.email, phoneNumber: input.phoneNumber });
   const passwordHash = await hashPassword(input.password);
+  const vendorId = await getNextPrefixedId("vendor", "VND", Vendor, "vendorId");
+  const activeVal = input.isActive ?? true;
+  const statusVal = input.status ?? (activeVal ? "Active" : "Inactive");
   const newVendor = await Vendor.create({
+    vendorId,
     name: toProperName(input.name),
     email: input.email,
     passwordHash,
     phoneNumber: input.phoneNumber ?? null,
+    state: input.state ?? "",
+    city: input.city ?? "",
+    pincode: input.pincode ?? "",
+    status: statusVal,
+    verificationDate: input.verificationDate ?? "",
     projectIds: input.projectIds ?? [],
-    isActive: input.isActive ?? true,
+    isActive: statusVal === "Active",
     createdBy: currentAuth?.userId || null,
   });
 
@@ -275,8 +296,18 @@ export async function updateVendor(id, input, currentAuth) {
     }
     vendor.phoneNumber = input.phoneNumber;
   }
+  if (input.state !== undefined) vendor.state = input.state;
+  if (input.city !== undefined) vendor.city = input.city;
+  if (input.pincode !== undefined) vendor.pincode = input.pincode;
+  if (input.verificationDate !== undefined) vendor.verificationDate = input.verificationDate;
+  if (input.status !== undefined) {
+    vendor.status = input.status;
+    vendor.isActive = input.status === "Active";
+  } else if (input.isActive !== undefined) {
+    vendor.isActive = input.isActive;
+    vendor.status = input.isActive ? "Active" : "Inactive";
+  }
   if (input.projectIds !== undefined) vendor.projectIds = input.projectIds;
-  if (input.isActive !== undefined) vendor.isActive = input.isActive;
 
   await vendor.save();
 
@@ -303,6 +334,7 @@ export async function updateVendorStatus(id, isActive, currentAuth) {
   }
   const previousStatus = vendor.isActive;
   vendor.isActive = isActive;
+  vendor.status = isActive ? "Active" : "Inactive";
   await vendor.save();
 
   if (currentAuth?.userId) {
@@ -337,6 +369,14 @@ export async function deleteVendor(id, currentAuth) {
   const vendor = await Vendor.findById(id);
   if (!vendor) {
     throw new VendorServiceError("Vendor not found", 404, "VENDOR_NOT_FOUND");
+  }
+  const assignedTelecallersCount = await Telecaller.countDocuments({ vendorId: id });
+  if (assignedTelecallersCount > 0) {
+    throw new VendorServiceError(
+      `Cannot delete vendor because ${assignedTelecallersCount} telecaller(s) are assigned to it. Reassign or delete those telecallers first.`,
+      409,
+      "VENDOR_HAS_TELECALLERS"
+    );
   }
   const beforeSnapshot = {
     name: vendor.name,

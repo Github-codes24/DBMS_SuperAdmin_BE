@@ -59,6 +59,13 @@ export const listVendorsSchema = z.object({
   }),
 });
 
+const pincodeField = z
+  .string()
+  .trim()
+  .refine((val) => !val || /^\d{6}$/.test(val), "Enter a valid 6-digit pincode");
+
+const vendorStatusField = z.enum(["Pending", "Active", "Inactive"]);
+
 export const createVendorSchema = z.object({
   body: z
     .object({
@@ -66,8 +73,13 @@ export const createVendorSchema = z.object({
       email: emailField,
       password: passwordField,
       phoneNumber: phoneField.optional(),
+      state: z.string().trim().min(1, "State is required").max(100),
+      city: z.string().trim().max(100).optional(),
+      pincode: pincodeField.optional(),
+      status: vendorStatusField.optional().default("Pending"),
+      verificationDate: z.string().trim().max(50).optional(),
       projectIds: z.array(z.string().trim()).optional(),
-      isActive: z.boolean().default(true),
+      isActive: z.boolean().optional(),
     })
     .strict(),
   params: z.object({}),
@@ -88,6 +100,11 @@ export const updateVendorSchema = z.object({
       name: nameField.optional(),
       email: emailField.optional(),
       phoneNumber: phoneField.optional(),
+      state: z.string().trim().min(1, "State is required").max(100).optional(),
+      city: z.string().trim().max(100).optional(),
+      pincode: pincodeField.optional(),
+      status: vendorStatusField.optional(),
+      verificationDate: z.string().trim().max(50).optional(),
       projectIds: z.array(z.string().trim()).optional(),
       isActive: z.boolean().optional(),
     })

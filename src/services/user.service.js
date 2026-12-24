@@ -308,6 +308,7 @@ import { Role } from "../models/role.model.js";
 import { PlatformRole } from "../models/platform-role.model.js";
 import { Project } from "../models/project.model.js";
 import { hashPassword } from "../utils/password.util.js";
+import { getNextPrefixedId } from "../utils/id-generator.util.js";
 import { normalizeRoleName } from "../constants/platform-modules.constant.js";
 import { resolvePermissionsForUser } from "./platform-role.service.js";
 import { emitUserRoleUpdated, emitUserDeactivated, emitUserForceLogout, syncSocketUserRooms } from "../socket/socket.js";
@@ -332,6 +333,7 @@ function formatUser(doc) {
     const projectIds = Array.from(new Set([...derivedProjectIds, ...explicitProjectIds]));
     return {
         id: doc._id.toString(),
+        userId: doc.userId ?? doc._id.toString(),
         name: doc.name,
         email: doc.email,
         phoneNumber: doc.phoneNumber ?? null,
@@ -646,6 +648,7 @@ export async function listUsers(query, _currentAuth) {
         const escaped = query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         andConditions.push({
             $or: [
+                { userId: { $regex: escaped, $options: "i" } },
                 { name: { $regex: escaped, $options: "i" } },
                 { email: { $regex: escaped, $options: "i" } },
                 { phoneNumber: { $regex: escaped, $options: "i" } },
@@ -818,7 +821,9 @@ export async function createUser(input, currentAuth) {
     }
     await assertUniqueUserContact({ email: input.email, phoneNumber: input.phoneNumber });
     const passwordHash = await hashPassword(input.password);
+    const userId = await getNextPrefixedId("user", "USR", User, "userId");
     const newUser = await User.create({
+        userId,
         name: toProperName(input.name),
         email: input.email,
         passwordHash,
