@@ -1,6 +1,8 @@
 import { Server } from "socket.io";
 import jwt from "jsonwebtoken";
 import { User } from "../models/user.model.js";
+import { Vendor } from "../models/vendor.model.js";
+import { Telecaller } from "../models/telecaller.model.js";
 import { normalizeRoleName } from "../constants/platform-modules.constant.js";
 
 let io = null;
@@ -43,6 +45,32 @@ export function initSocket(httpServer, allowedOrigins = []) {
 
       if (typeof decoded === "string" || typeof decoded.sub !== "string") {
         return next(new Error("Invalid token payload"));
+      }
+
+      const accountType = decoded.type || "user";
+      if (accountType === "vendor") {
+        const vendor = await Vendor.findById(decoded.sub)
+          .select("isActive status")
+          .lean();
+        if (!vendor || !vendor.isActive || vendor.status === "Inactive") {
+          return next(new Error("Session is no longer valid"));
+        }
+        socket.data.userId = String(vendor._id);
+        socket.data.role = "vendor";
+        socket.data.platformRoleId = null;
+        return next();
+      }
+      if (accountType === "telecaller") {
+        const telecaller = await Telecaller.findById(decoded.sub)
+          .select("isActive status")
+          .lean();
+        if (!telecaller || !telecaller.isActive || telecaller.status !== "Active") {
+          return next(new Error("Session is no longer valid"));
+        }
+        socket.data.userId = String(telecaller._id);
+        socket.data.role = "telecaller";
+        socket.data.platformRoleId = null;
+        return next();
       }
 
       const user = await User.findById(decoded.sub)

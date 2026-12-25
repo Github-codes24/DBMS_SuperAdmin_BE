@@ -118,6 +118,11 @@ const refreshSessionSchema = new Schema({
         required: true,
         index: true,
     },
+    accountType: {
+        type: String,
+        enum: ["user", "vendor", "telecaller"],
+        default: "user",
+    },
     tokenHash: {
         type: String,
         required: true,

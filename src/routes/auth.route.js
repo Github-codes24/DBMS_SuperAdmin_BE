@@ -1,11 +1,13 @@
 import { Router } from "express";
-import { login, refreshToken, logout, getAdminProfile, getMyPermissions, changePasswordController } from "../controllers/auth.controller.js";
+import { login, vendorLogin, telecallerLogin, refreshToken, logout, getAdminProfile, getMyPermissions, changePasswordController } from "../controllers/auth.controller.js";
 import { validate } from "../middleware/validate.middleware.js";
 import { changePasswordSchema, loginSchema } from "../validators/auth.validator.js";
 // import { getAdminProfile } from "../controllers/auth.controller.js";
 import { authenticate } from "../middleware/authenticate.middleware.js";
 const router = Router();
 router.post("/login", validate(loginSchema), login);
+router.post("/vendor/login", validate(loginSchema), vendorLogin);
+router.post("/telecaller/login", validate(loginSchema), telecallerLogin);
 router.post("/refresh", refreshToken);
 router.get("/getAdmin", authenticate, getAdminProfile);
 router.get("/me/permissions", authenticate, getMyPermissions);
