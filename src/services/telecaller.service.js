@@ -1,11 +1,12 @@
 import { Types } from "mongoose";
 import { Telecaller } from "../models/telecaller.model.js";
-import { User } from "../models/user.model.js";
+import { User, RefreshSession } from "../models/user.model.js";
 import { Vendor } from "../models/vendor.model.js";
 import { AuditLog } from "../models/audit-log.model.js";
 import { hashPassword } from "../utils/password.util.js";
 import { getNextPrefixedId } from "../utils/id-generator.util.js";
 import { audit, formatAuditEntry } from "./audit.service.js";
+import { emitUserDeactivated } from "../socket/socket.js";
 
 export class TelecallerServiceError extends Error {
   constructor(message, statusCode, code) {
@@ -313,6 +314,13 @@ export async function updateTelecaller(id, input, currentAuth) {
 
   await doc.save();
 
+  if (!doc.isActive || doc.status !== "Active") {
+    await RefreshSession.updateMany({ userId: doc._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    emitUserDeactivated(doc._id, {
+      reason: "Your telecaller account has been deactivated by an administrator.",
+    });
+  }
+
   if (currentAuth?.userId) {
     await audit("telecaller.updated", {
       actorId: currentAuth.userId,
@@ -342,6 +350,13 @@ export async function updateTelecallerStatus(id, body, currentAuth) {
   doc.isActive = nextStatus === "Active";
   await doc.save();
 
+  if (!doc.isActive || doc.status !== "Active") {
+    await RefreshSession.updateMany({ userId: doc._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    emitUserDeactivated(doc._id, {
+      reason: "Your telecaller account has been deactivated by an administrator.",
+    });
+  }
+
   if (currentAuth?.userId) {
     await audit("telecaller.status_changed", {
       actorId: currentAuth.userId,
@@ -360,6 +375,13 @@ export async function resetTelecallerPassword(id, newPassword, currentAuth) {
   }
   doc.passwordHash = await hashPassword(newPassword);
   await doc.save();
+
+  if (!doc.isActive || doc.status !== "Active") {
+    await RefreshSession.updateMany({ userId: doc._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    emitUserDeactivated(doc._id, {
+      reason: "Your telecaller account has been deactivated by an administrator.",
+    });
+  }
 
   if (currentAuth?.userId) {
     await audit("telecaller.password_reset", {
@@ -383,6 +405,10 @@ export async function deleteTelecaller(id, currentAuth) {
     status: doc.status,
   };
   await Telecaller.findByIdAndDelete(id);
+  await RefreshSession.deleteMany({ userId: doc._id });
+  emitUserDeactivated(doc._id, {
+    reason: "Your telecaller account has been deleted by an administrator.",
+  });
 
   if (currentAuth?.userId) {
     await audit("telecaller.deleted", {

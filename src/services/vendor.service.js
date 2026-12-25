@@ -1,12 +1,13 @@
 import { Types } from "mongoose";
 import { Vendor } from "../models/vendor.model.js";
-import { User } from "../models/user.model.js";
+import { User, RefreshSession } from "../models/user.model.js";
 import { Project } from "../models/project.model.js";
 import { Telecaller } from "../models/telecaller.model.js";
 import { AuditLog } from "../models/audit-log.model.js";
 import { hashPassword } from "../utils/password.util.js";
 import { getNextPrefixedId } from "../utils/id-generator.util.js";
 import { audit, formatAuditEntry } from "./audit.service.js";
+import { emitUserDeactivated } from "../socket/socket.js";
 
 export class VendorServiceError extends Error {
   constructor(message, statusCode, code) {
@@ -311,6 +312,13 @@ export async function updateVendor(id, input, currentAuth) {
 
   await vendor.save();
 
+  if (!vendor.isActive || vendor.status === "Inactive") {
+    await RefreshSession.updateMany({ userId: vendor._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    emitUserDeactivated(vendor._id, {
+      reason: "Your vendor account has been deactivated by an administrator.",
+    });
+  }
+
   if (currentAuth?.userId) {
     await audit("vendor.updated", {
       actorId: currentAuth.userId,
@@ -336,6 +344,13 @@ export async function updateVendorStatus(id, isActive, currentAuth) {
   vendor.isActive = isActive;
   vendor.status = isActive ? "Active" : "Inactive";
   await vendor.save();
+
+  if (!vendor.isActive) {
+    await RefreshSession.updateMany({ userId: vendor._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    emitUserDeactivated(vendor._id, {
+      reason: "Your vendor account has been deactivated by an administrator.",
+    });
+  }
 
   if (currentAuth?.userId) {
     await audit("vendor.status_changed", {
@@ -385,6 +400,10 @@ export async function deleteVendor(id, currentAuth) {
     isActive: vendor.isActive,
   };
   await Vendor.findByIdAndDelete(id);
+  await RefreshSession.deleteMany({ userId: vendor._id });
+  emitUserDeactivated(vendor._id, {
+    reason: "Your vendor account has been deleted by an administrator.",
+  });
 
   if (currentAuth?.userId) {
     await audit("vendor.deleted", {
